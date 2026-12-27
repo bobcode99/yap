@@ -148,6 +148,12 @@ enum ProcessRunner {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
+        // Not waitUntilExit: called off the main thread, it can miss an exit
+        // that has just happened and then never returns, which held the job at
+        // 99% and its concurrency slot with it.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+
         do {
             try process.run()
         } catch {
@@ -169,7 +175,7 @@ enum ProcessRunner {
             async let errData = readErr(errPipe.fileHandleForReading, onProgress: onProgress)
             let (stdout, stderr) = await (outData, errData)
 
-            await waitForExit(process)
+            await wait(for: exited)
             return Result(stdout: stdout, stderr: stderr, exitCode: process.terminationStatus)
         } onCancel: {
             if box.process.isRunning { box.process.terminate() }
@@ -213,10 +219,10 @@ enum ProcessRunner {
         }
     }
 
-    private static func waitForExit(_ process: Process) async {
+    private static func wait(for exited: DispatchSemaphore) async {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
-                process.waitUntilExit()
+                exited.wait()
                 continuation.resume()
             }
         }
